@@ -636,11 +636,10 @@ def edit_dialog(df, ex_id, name, category, pattern, regression, progression, equ
 
     marked_for_removal = bool(current_pic) and st.session_state.get(remove_key, False)
     if current_pic and not marked_for_removal:
-        pic_col, x_col = st.columns([4, 1])
-        pic_col.image(current_pic, caption="Current image", width=160)
-        x_col.button(
+        st.image(current_pic, caption="Current image", width=160)
+        st.button(
             "✕", key=f"rm_btn_{ex_id}", help="Remove this image (applied when you save)",
-            on_click=_mark_removal, args=(True,), use_container_width=True,
+            on_click=_mark_removal, args=(True,),
         )
     elif marked_for_removal:
         st.warning("The current image will be removed when you save changes.")
