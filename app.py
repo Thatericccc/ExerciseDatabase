@@ -575,12 +575,13 @@ def add_exercise(df, name, category, pattern, regression, progression, equipment
 
 
 def update_exercise(df, ex_id, name, category, pattern, regression, progression, equipment, image=None):
-    """image=None leaves the stored photo untouched; pass a base64 string to replace it."""
+    """image=None leaves the stored photo untouched; a base64 string replaces it;
+    an empty string "" removes it."""
     idx = df.index[df["id"] == ex_id]
     df.loc[idx, ["name", "category", "pattern", "regression", "progression", "equipment"]] = [
         name, category, pattern, regression, progression, equipment,
     ]
-    if image:
+    if image is not None:
         df.loc[idx, "image"] = image
     save_df(df)
     return df
@@ -628,8 +629,25 @@ def edit_dialog(df, ex_id, name, category, pattern, regression, progression, equ
     new_progression = st.text_input("Progression", value=progression)
 
     current_pic = image_bytes(image)
-    if current_pic:
-        st.image(current_pic, caption="Current image", width=160)
+    remove_key = f"rm_img_{ex_id}"
+
+    def _mark_removal(value):
+        st.session_state[remove_key] = value
+
+    marked_for_removal = bool(current_pic) and st.session_state.get(remove_key, False)
+    if current_pic and not marked_for_removal:
+        pic_col, x_col = st.columns([4, 1])
+        pic_col.image(current_pic, caption="Current image", width=160)
+        x_col.button(
+            "✕", key=f"rm_btn_{ex_id}", help="Remove this image (applied when you save)",
+            on_click=_mark_removal, args=(True,), use_container_width=True,
+        )
+    elif marked_for_removal:
+        st.warning("The current image will be removed when you save changes.")
+        st.button(
+            "↩ Keep image", key=f"keep_btn_{ex_id}",
+            on_click=_mark_removal, args=(False,),
+        )
     new_image_file = st.file_uploader(
         "Replace image (optional)" if current_pic else "Add an image (optional)",
         type=["png", "jpg", "jpeg", "webp"], key=f"edit_img_{ex_id}",
@@ -640,9 +658,9 @@ def edit_dialog(df, ex_id, name, category, pattern, regression, progression, equ
         if not new_name.strip():
             st.error("Exercise name is required.")
         else:
-            new_image_b64 = None
+            new_image_b64 = "" if marked_for_removal else None  # "" = remove, None = keep
             image_ok = True
-            if new_image_file is not None:
+            if new_image_file is not None:  # a new upload wins over a pending removal
                 try:
                     new_image_b64 = compress_image(new_image_file.getvalue())
                     if not new_image_b64:
@@ -657,8 +675,10 @@ def edit_dialog(df, ex_id, name, category, pattern, regression, progression, equ
                     new_progression.strip() or "—", new_equipment, image=new_image_b64,
                 )
                 st.session_state.selections.pop(ex_id, None)
+                st.session_state.pop(remove_key, None)
                 st.rerun()
     if col2.button("Cancel", use_container_width=True):
+        st.session_state.pop(remove_key, None)
         st.rerun()
 
 
@@ -852,6 +872,7 @@ with browse_col:
                                 if btns[0].button("👁", key=f"view_{ex_id}", help="View exercise", use_container_width=True):
                                     view_dialog(name, category, pattern, regression, progression, equipment, image)
                                 if btns[1].button("✎", key=f"edit_{ex_id}", help="Edit exercise", use_container_width=True):
+                                    st.session_state.pop(f"rm_img_{ex_id}", None)  # fresh open: nothing pending
                                     edit_dialog(all_df, ex_id, name, category, pattern, regression, progression, equipment, image)
                                 if btns[2].button("✕", key=f"del_{ex_id}", help="Remove exercise", use_container_width=True):
                                     delete_exercise(all_df, ex_id)
