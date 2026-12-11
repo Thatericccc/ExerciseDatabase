@@ -10,7 +10,7 @@ Exercise Database Selector — Streamlit version
 Setup (one-time):
     1. Create a Google Sheet. Add a header row to its first worksheet
        (default name "Sheet1") with exactly these columns:
-       id | name | category | pattern | regression | progression | equipment | image
+       id | name | category | pattern | regression | progression | equipment | image | tags
        (the "image" column is new — if your Sheet predates it, the app adds
        it automatically the next time it saves.)
     2. Create a Google Cloud service account with Sheets API access,
@@ -84,7 +84,7 @@ from PIL import Image, ImageOps
 SPREADSHEET_URL = "https://docs.google.com/spreadsheets/d/1zDZgeY77XMCTqIAtStlzJwsy_AU_LJO-K4bO-QUe9Ag/edit"
 SERVICE_ACCOUNT_FILE = Path(__file__).parent / "service_account.json"
 WORKSHEET = "Sheet1"
-COLUMNS = ["id", "name", "category", "pattern", "regression", "progression", "equipment", "image"]
+COLUMNS = ["id", "name", "category", "pattern", "regression", "progression", "equipment", "image", "tags"]
 
 # Google Sheets cells max out at 50,000 characters; stay safely under that.
 MAX_IMAGE_CHARS = 45000
@@ -125,18 +125,18 @@ EQUIPMENT_COLORS = {
 }
 
 DEFAULT_SEED = [
-    ("Push-up", "upper", "Push", "Wall / incline push-up", "Weighted / deficit push-up", "Bodyweight"),
-    ("Overhead press (dumbbell)", "upper", "Push", "Seated overhead press", "Standing barbell press", "Dumbbell"),
-    ("Seated row (band/machine)", "upper", "Pull", "Band row, light resistance", "Bent-over barbell row", "Resistance Band"),
-    ("Assisted pull-up", "upper", "Pull", "Lat pulldown", "Strict pull-up", "Bodyweight"),
-    ("Romanian deadlift (dumbbell)", "lower", "Hinge", "Hip hinge with dowel (bodyweight)", "Single-leg RDL", "Dumbbell"),
-    ("Split squat", "lower", "Single Leg", "Assisted split squat (hold support)", "Bulgarian split squat / pistol squat", "Bodyweight"),
-    ("Squat jump", "lower", "Triple Extension", "Box step-up with arm drive", "Broad jump / hang clean", "Bodyweight"),
-    ("Plank", "core", "Core", "Dead bug", "Pallof press / hanging leg raise", "Bodyweight"),
-    ("Farmer's carry", "carry", "Carry", "Suitcase carry (single side, light load)", "Overhead carry / uneven load carry", "Dumbbell"),
-    ("Dumbbell thruster", "full_body", "Squat-to-Press", "Bodyweight squat to overhead reach (no load)", "Barbell thruster", "Dumbbell"),
-    ("Kettlebell swing", "full_body", "Hinge-to-Pull", "Two-hand swing, lighter load", "Single-arm swing / snatch", "Kettlebell"),
-    ("Clean and press", "full_body", "Pull-to-Press", "Dumbbell clean and press, light load", "Barbell clean and jerk", "Barbell"),
+    ("Push-up", "upper", "Push", "Wall / incline push-up", "Weighted / deficit push-up", "Bodyweight", "beginner, home"),
+    ("Overhead press (dumbbell)", "upper", "Push", "Seated overhead press", "Standing barbell press", "Dumbbell", "shoulders, strength"),
+    ("Seated row (band/machine)", "upper", "Pull", "Band row, light resistance", "Bent-over barbell row", "Resistance Band", "back, beginner"),
+    ("Assisted pull-up", "upper", "Pull", "Lat pulldown", "Strict pull-up", "Bodyweight", "back, upper-body"),
+    ("Romanian deadlift (dumbbell)", "lower", "Hinge", "Hip hinge with dowel (bodyweight)", "Single-leg RDL", "Dumbbell", "hamstrings, posterior-chain"),
+    ("Split squat", "lower", "Single Leg", "Assisted split squat (hold support)", "Bulgarian split squat / pistol squat", "Bodyweight", "balance, unilateral"),
+    ("Squat jump", "lower", "Triple Extension", "Box step-up with arm drive", "Broad jump / hang clean", "Bodyweight", "power, plyometric"),
+    ("Plank", "core", "Core", "Dead bug", "Pallof press / hanging leg raise", "Bodyweight", "core, isometric, beginner"),
+    ("Farmer's carry", "carry", "Carry", "Suitcase carry (single side, light load)", "Overhead carry / uneven load carry", "Dumbbell", "grip, conditioning"),
+    ("Dumbbell thruster", "full_body", "Squat-to-Press", "Bodyweight squat to overhead reach (no load)", "Barbell thruster", "Dumbbell", "full-body, conditioning"),
+    ("Kettlebell swing", "full_body", "Hinge-to-Pull", "Two-hand swing, lighter load", "Single-arm swing / snatch", "Kettlebell", "power, conditioning"),
+    ("Clean and press", "full_body", "Pull-to-Press", "Dumbbell clean and press, light load", "Barbell clean and jerk", "Barbell", "power, strength"),
 ]
 
 
@@ -549,9 +549,9 @@ def seed_if_empty():
                 "id": str(uuid.uuid4()),
                 "name": name, "category": category, "pattern": pattern,
                 "regression": regression, "progression": progression, "equipment": equipment,
-                "image": "",
+                "image": "", "tags": tags,
             }
-            for name, category, pattern, regression, progression, equipment in DEFAULT_SEED
+            for name, category, pattern, regression, progression, equipment, tags in DEFAULT_SEED
         ]
         df = pd.DataFrame(seed_rows, columns=COLUMNS)
         save_df(df)
@@ -563,23 +563,23 @@ def fetch_exercises(df):
     return list(df[COLUMNS].itertuples(index=False, name=None))
 
 
-def add_exercise(df, name, category, pattern, regression, progression, equipment, image=""):
+def add_exercise(df, name, category, pattern, regression, progression, equipment, image="", tags=""):
     new_row = {
         "id": str(uuid.uuid4()), "name": name, "category": category, "pattern": pattern,
         "regression": regression, "progression": progression, "equipment": equipment,
-        "image": image,
+        "image": image, "tags": tags,
     }
     updated = pd.concat([df, pd.DataFrame([new_row])], ignore_index=True)
     save_df(updated)
     return updated
 
 
-def update_exercise(df, ex_id, name, category, pattern, regression, progression, equipment, image=None):
+def update_exercise(df, ex_id, name, category, pattern, regression, progression, equipment, image=None, tags=""):
     """image=None leaves the stored photo untouched; a base64 string replaces it;
     an empty string "" removes it."""
     idx = df.index[df["id"] == ex_id]
-    df.loc[idx, ["name", "category", "pattern", "regression", "progression", "equipment"]] = [
-        name, category, pattern, regression, progression, equipment,
+    df.loc[idx, ["name", "category", "pattern", "regression", "progression", "equipment", "tags"]] = [
+        name, category, pattern, regression, progression, equipment, tags,
     ]
     if image is not None:
         df.loc[idx, "image"] = image
@@ -595,7 +595,7 @@ def delete_exercise(df, ex_id):
 
 # --------------------------------------------------------------- dialogs --
 @st.dialog("Exercise details")
-def view_dialog(name, category, pattern, regression, progression, equipment, image=""):
+def view_dialog(name, category, pattern, regression, progression, equipment, image="", tags=""):
     st.markdown(f"### {name}")
     pic = image_bytes(image)
     if pic:
@@ -603,6 +603,8 @@ def view_dialog(name, category, pattern, regression, progression, equipment, ima
     st.markdown(f"**Category:** {CATEGORY_LABELS.get(category, category)}")
     st.markdown(f"**Movement pattern:** {pattern}")
     st.markdown(f"**Equipment:** {equipment}")
+    if tags.strip():
+        st.markdown(f"**Tags:** {tags}")
     st.divider()
     st.markdown(f"**Regression:** {regression}")
     st.markdown(f"**Progression:** {progression}")
@@ -611,7 +613,7 @@ def view_dialog(name, category, pattern, regression, progression, equipment, ima
 
 
 @st.dialog("Edit exercise")
-def edit_dialog(df, ex_id, name, category, pattern, regression, progression, equipment, image=""):
+def edit_dialog(df, ex_id, name, category, pattern, regression, progression, equipment, image="", tags=""):
     new_name = st.text_input("Exercise name", value=name)
     new_category = st.selectbox(
         "Category",
@@ -627,6 +629,7 @@ def edit_dialog(df, ex_id, name, category, pattern, regression, progression, equ
     )
     new_regression = st.text_input("Regression", value=regression)
     new_progression = st.text_input("Progression", value=progression)
+    new_tags = st.text_input("Tags (comma-separated)", value=tags, placeholder="e.g. beginner, strength")
 
     current_pic = image_bytes(image)
     remove_key = f"rm_img_{ex_id}"
@@ -672,6 +675,7 @@ def edit_dialog(df, ex_id, name, category, pattern, regression, progression, equ
                     df, ex_id, new_name.strip(), new_category,
                     new_pattern.strip() or "—", new_regression.strip() or "—",
                     new_progression.strip() or "—", new_equipment, image=new_image_b64,
+                    tags=new_tags.strip(),
                 )
                 st.session_state.selections.pop(ex_id, None)
                 st.session_state.pop(remove_key, None)
@@ -748,6 +752,7 @@ with st.sidebar:
             equipment_in = st.selectbox("Equipment", options=EQUIPMENT_OPTIONS)
             regression_in = st.text_input("Regression (easier variation)")
             progression_in = st.text_input("Progression (harder variation)")
+            tags_in = st.text_input("Tags (comma-separated, optional)", placeholder="e.g. beginner, strength")
             image_in = st.file_uploader(
                 "Exercise image (optional)", type=["png", "jpg", "jpeg", "webp"],
             )
@@ -771,6 +776,7 @@ with st.sidebar:
                             all_df, name_in.strip(), category_in,
                             pattern_in.strip() or "—", regression_in.strip() or "—",
                             progression_in.strip() or "—", equipment_in, image_b64,
+                            tags=tags_in.strip(),
                         )
                         st.success(f"Added '{name_in}'.")
                         st.rerun()
@@ -783,7 +789,9 @@ PANE_HEIGHT = 640
 browse_col, selected_col = st.columns([2, 1])
 
 with browse_col:
-    search_term = st.text_input("🔍 Search exercises by name", placeholder="e.g. squat, press, carry")
+    search_term = st.text_input(
+        "🔍 Search exercises by name or tag", placeholder="e.g. squat, beginner, conditioning",
+    )
 
     if st.button("Clear all selected", use_container_width=False):
         st.session_state.selections = {}
@@ -795,7 +803,7 @@ with browse_col:
         rows = [r for r in rows if r[6] in equipment_filter]
     if search_term.strip():
         term = search_term.strip().lower()
-        rows = [r for r in rows if term in r[1].lower()]
+        rows = [r for r in rows if term in r[1].lower() or term in r[8].lower()]
 
     grouped = {cat: [] for cat in CATEGORY_LABELS}
     for r in rows:
@@ -816,7 +824,7 @@ with browse_col:
                     row_items = items[i : i + CARD_COLS]
                     grid = st.columns(CARD_COLS)
                     for col, item in zip(grid, row_items):
-                        ex_id, name, category, pattern, regression, progression, equipment, image = item
+                        ex_id, name, category, pattern, regression, progression, equipment, image, tags = item
                         with col:
                             with st.container(border=True):
                                 top = st.columns([0.5, 4])
@@ -834,6 +842,14 @@ with browse_col:
                                         f'</div>',
                                         unsafe_allow_html=True,
                                     )
+                                    tag_list = [t.strip() for t in tags.split(",") if t.strip()]
+                                    if tag_list:
+                                        pills = "".join(
+                                            f'<span class="badge" style="background:#eceae6;color:#6b6b66;'
+                                            f'margin-left:0;margin-right:4px;">#{t}</span>'
+                                            for t in tag_list
+                                        )
+                                        st.markdown(f'<div class="card-sub">{pills}</div>', unsafe_allow_html=True)
                                 reg_key = f"{ex_id}::reg"
                                 prog_key = f"{ex_id}::prog"
 
@@ -869,10 +885,10 @@ with browse_col:
 
                                 btns = st.columns(3)
                                 if btns[0].button("👁", key=f"view_{ex_id}", help="View exercise", use_container_width=True):
-                                    view_dialog(name, category, pattern, regression, progression, equipment, image)
+                                    view_dialog(name, category, pattern, regression, progression, equipment, image, tags)
                                 if btns[1].button("✎", key=f"edit_{ex_id}", help="Edit exercise", use_container_width=True):
                                     st.session_state.pop(f"rm_img_{ex_id}", None)  # fresh open: nothing pending
-                                    edit_dialog(all_df, ex_id, name, category, pattern, regression, progression, equipment, image)
+                                    edit_dialog(all_df, ex_id, name, category, pattern, regression, progression, equipment, image, tags)
                                 if btns[2].button("✕", key=f"del_{ex_id}", help="Remove exercise", use_container_width=True):
                                     delete_exercise(all_df, ex_id)
                                     st.session_state.selections.pop(ex_id, None)
