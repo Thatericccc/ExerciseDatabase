@@ -87,7 +87,18 @@ WORKSHEET = "Sheet1"
 COLUMNS = ["id", "name", "category", "pattern", "regression", "progression", "equipment", "image", "tags"]
 
 # Google Sheets cells max out at 50,000 characters; stay safely under that.
-MAX_IMAGE_CHARS = 45000
+# A single Google Sheets cell holds at most ~50,000 characters, which caps any
+# one image at a small, blurry thumbnail. To allow real, viewable resolution,
+# each image is split across several cells (columns) and reassembled on read.
+IMAGE_CHUNK_COLUMNS = ["image", "image2", "image3", "image4", "image5", "image6"]
+IMAGE_CHARS_PER_CELL = 49000  # a safety margin under the ~50,000 cell limit
+MAX_IMAGE_CHARS = IMAGE_CHARS_PER_CELL * len(IMAGE_CHUNK_COLUMNS)  # total budget per image
+
+# The real sheet layout: COLUMNS with "image" expanded into several chunk
+# columns. The app-facing shape (COLUMNS) stays a single "image" field, so
+# every other part of the app (cards, dialogs, search, PDF) needs no changes.
+SHEET_COLUMNS = [c for c in COLUMNS if c != "image"]
+SHEET_COLUMNS[SHEET_COLUMNS.index("tags"):SHEET_COLUMNS.index("tags")] = IMAGE_CHUNK_COLUMNS
 
 # Shared PDF links: each one is a row in this worksheet (created automatically).
 PLANS_WORKSHEET = "Plans"
@@ -142,8 +153,10 @@ DEFAULT_SEED = [
 
 # --------------------------------------------------------------- helpers --
 def compress_image(file_bytes):
-    """Shrink an uploaded photo into a small JPEG and return it as a base64
-    string short enough to fit in a single Google Sheets cell."""
+    """Shrink an uploaded photo into a JPEG and return it as a base64 string
+    that fits the total image budget (spread across several Sheets cells —
+    see IMAGE_CHUNK_COLUMNS). Starts at high resolution/quality and only
+    steps down as far as actually needed for this particular photo."""
     img = Image.open(BytesIO(file_bytes))
     img = ImageOps.exif_transpose(img)  # respect phone-camera rotation
     if img.mode in ("RGBA", "LA", "P"):
@@ -154,11 +167,11 @@ def compress_image(file_bytes):
     else:
         img = img.convert("RGB")
 
-    max_side = 420
-    while max_side >= 120:
+    max_side = 1600
+    while max_side >= 300:
         work = img.copy()
         work.thumbnail((max_side, max_side))
-        for quality in (80, 70, 60, 50, 40, 30):
+        for quality in (90, 85, 78, 70, 60, 50, 40):
             buf = BytesIO()
             work.save(buf, format="JPEG", quality=quality, optimize=True)
             encoded = base64.b64encode(buf.getvalue()).decode("ascii")
@@ -518,25 +531,40 @@ def _read_records():
 
 
 def load_df(force=False):
-    """Read the exercise sheet as a DataFrame."""
+    """Read the exercise sheet as a DataFrame (app-facing shape: COLUMNS,
+    with one combined "image" field — chunk columns are reassembled here)."""
     if force:
         _read_records.clear()
     records = _read_records()
     if not records:
         return pd.DataFrame(columns=COLUMNS)
     df = pd.DataFrame(records)
-    for col in COLUMNS:
+    for col in SHEET_COLUMNS:
         if col not in df.columns:
             df[col] = ""
-    df = df[COLUMNS].fillna("")
+    df = df[SHEET_COLUMNS].fillna("")
+    df["image"] = df[IMAGE_CHUNK_COLUMNS].astype(str).sum(axis=1)
+    df = df[COLUMNS]
     df["id"] = df["id"].astype(str)
     return df.reset_index(drop=True)
 
 
+def _split_into_chunks(value):
+    value = value or ""
+    chunks = [value[i : i + IMAGE_CHARS_PER_CELL] for i in range(0, len(value), IMAGE_CHARS_PER_CELL)]
+    chunks = chunks[: len(IMAGE_CHUNK_COLUMNS)]
+    chunks += [""] * (len(IMAGE_CHUNK_COLUMNS) - len(chunks))
+    return chunks
+
+
 def save_df(df):
     ws = get_worksheet()
+    sheet_df = df.copy()
+    chunk_cols = sheet_df["image"].astype(str).apply(_split_into_chunks)
+    for i, col in enumerate(IMAGE_CHUNK_COLUMNS):
+        sheet_df[col] = chunk_cols.apply(lambda c: c[i])
     ws.clear()
-    values = [COLUMNS] + df[COLUMNS].astype(str).values.tolist()
+    values = [SHEET_COLUMNS] + sheet_df[SHEET_COLUMNS].astype(str).values.tolist()
     ws.update(values)
     _read_records.clear()
 
@@ -639,7 +667,7 @@ def edit_dialog(df, ex_id, name, category, pattern, regression, progression, equ
 
     marked_for_removal = bool(current_pic) and st.session_state.get(remove_key, False)
     if current_pic and not marked_for_removal:
-        st.image(current_pic, caption="Current image", width=160)
+        st.image(current_pic, caption="Current image", width=320)
         st.button(
             "✕", key=f"rm_btn_{ex_id}", help="Remove this image (applied when you save)",
             on_click=_mark_removal, args=(True,),
