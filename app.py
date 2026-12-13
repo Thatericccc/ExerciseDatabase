@@ -270,45 +270,47 @@ def build_plan_pdf(entries, title="Exercise plan"):
     pdf.cell(0, 6, date.today().strftime("%d %b %Y"), new_x="LMARGIN", new_y="NEXT")
     pdf.ln(4)
 
-    box_w, box_h, gap = 40, 32, 6
     page_w = pdf.w - pdf.l_margin - pdf.r_margin
+    MAX_IMG_H = 110  # large enough to actually see exercise form/technique, not just a thumbnail
 
     for n, e in enumerate(entries, 1):
         img_w = img_h = 0
         if e["image"]:
             try:
                 w_px, h_px = Image.open(BytesIO(e["image"])).size
-                scale = min(box_w / w_px, box_h / h_px)
+                scale = min(page_w / w_px, MAX_IMG_H / h_px)  # fit full page width, capped on height
                 img_w, img_h = w_px * scale, h_px * scale
             except Exception:
                 img_w = img_h = 0
 
-        row_h = max(img_h, 22)
-        if pdf.get_y() + row_h > pdf.h - pdf.b_margin:
+        # Estimate the block's height up front so we can page-break BEFORE
+        # drawing anything (fpdf doesn't auto-break a manually placed image).
+        note_lines = len(pdf.multi_cell(page_w, 5, _pdf_text(e["note"]), dry_run=True, output="LINES")) if e["note"] else 0
+        est_h = 9 + (img_h + 4 if img_h else 0) + (note_lines * 5 + 1 if note_lines else 0) + 8 + 4
+        if pdf.get_y() + est_h > pdf.h - pdf.b_margin:
             pdf.add_page()
-        y = pdf.get_y()
 
-        text_x = pdf.l_margin
-        if img_w:
-            pdf.image(BytesIO(e["image"]), x=pdf.l_margin, y=y, w=img_w, h=img_h)
-            text_x = pdf.l_margin + box_w + gap
-        text_w = pdf.w - pdf.r_margin - text_x
-
-        pdf.set_xy(text_x, y)
+        pdf.set_x(pdf.l_margin)
         pdf.set_text_color(30, 30, 30)
         pdf.set_font("Helvetica", "B", 13)
-        pdf.multi_cell(text_w, 7, _pdf_text(f"{n}. {e['title']}"), new_x="LEFT", new_y="NEXT", align="L")
+        pdf.multi_cell(page_w, 7, _pdf_text(f"{n}. {e['title']}"), new_x="LMARGIN", new_y="NEXT", align="L")
+
+        if img_w:
+            x = pdf.l_margin + (page_w - img_w) / 2  # centered, since it may be narrower than the page
+            pdf.image(BytesIO(e["image"]), x=x, y=pdf.get_y(), w=img_w, h=img_h)
+            pdf.set_y(pdf.get_y() + img_h + 4)
+
         if e["note"]:
-            pdf.set_x(text_x)
+            pdf.set_x(pdf.l_margin)
             pdf.set_font("Helvetica", "I", 9)
             pdf.set_text_color(130, 130, 130)
-            pdf.multi_cell(text_w, 5, _pdf_text(e["note"]), new_x="LEFT", new_y="NEXT", align="L")
-        pdf.set_x(text_x)
+            pdf.multi_cell(page_w, 5, _pdf_text(e["note"]), new_x="LMARGIN", new_y="NEXT", align="L")
+        pdf.set_x(pdf.l_margin)
         pdf.set_font("Helvetica", "B", 11)
         pdf.set_text_color(138, 109, 59)
-        pdf.cell(text_w, 7, _pdf_text(f"{e['reps']} reps"), new_x="LEFT", new_y="NEXT")
+        pdf.cell(page_w, 7, _pdf_text(f"{e['reps']} reps"), new_x="LMARGIN", new_y="NEXT")
 
-        y_end = max(pdf.get_y(), y + img_h) + 4
+        y_end = pdf.get_y() + 4
         pdf.set_draw_color(228, 217, 195)
         pdf.line(pdf.l_margin, y_end, pdf.l_margin + page_w, y_end)
         pdf.set_y(y_end + 4)
