@@ -256,64 +256,120 @@ def _pdf_text(text):
     return str(text).encode("latin-1", "replace").decode("latin-1")
 
 
+def _fit_single_line(pdf, text, max_w):
+    """Clip text with '...' so a single-line cell never overflows into the
+    next grid column (fpdf2's plain cell() doesn't wrap or clip on its own)."""
+    text = _pdf_text(text)
+    if pdf.get_string_width(text) <= max_w:
+        return text
+    while text and pdf.get_string_width(text + "...") > max_w:
+        text = text[:-1]
+    return (text + "...") if text else "..."
+
+
+def _wrapped_lines(pdf, text, max_w, max_lines):
+    """Wrap text to max_w and cap it at max_lines, so a long note can't grow
+    a grid cell past its fixed row height. Uses fpdf2's own wrapping (dry
+    run) so what we measure here is exactly what gets drawn."""
+    lines = pdf.multi_cell(max_w, 5, _pdf_text(text), dry_run=True, output="LINES")
+    if len(lines) <= max_lines:
+        return lines
+    kept = lines[:max_lines]
+    kept[-1] = _fit_single_line(pdf, kept[-1] + "...", max_w)
+    return kept
+
+
+class _PlanPDF(FPDF):
+    """A4 pages with a repeating header: space for a logo plus the plan
+    title, redrawn automatically every time add_page() starts a new page."""
+
+    header_title = "Exercise plan"
+    HEADER_H = 32
+    LOGO_W = 30  # blank space on the left, sized for a clinic/practice logo
+
+    def header(self):
+        self.set_draw_color(228, 217, 195)
+        self.set_xy(self.l_margin + self.LOGO_W, 10)
+        self.set_font("Helvetica", "B", 18)
+        self.set_text_color(30, 30, 30)
+        self.cell(self.w - self.r_margin - self.l_margin - self.LOGO_W, 9,
+                  _pdf_text(self.header_title), new_x="LMARGIN", new_y="NEXT")
+        self.set_x(self.l_margin + self.LOGO_W)
+        self.set_font("Helvetica", "", 10)
+        self.set_text_color(130, 130, 130)
+        self.cell(0, 6, date.today().strftime("%d %b %Y"), new_x="LMARGIN", new_y="NEXT")
+        self.line(self.l_margin, self.HEADER_H, self.w - self.r_margin, self.HEADER_H)
+        self.set_y(self.HEADER_H + 6)
+
+
 def build_plan_pdf(entries, title="Exercise plan"):
-    """Build a simple PDF: one row per exercise with its photo (if any),
-    name, optional note, and reps. Returns the PDF as bytes."""
-    pdf = FPDF(format="A4")
-    pdf.set_auto_page_break(auto=True, margin=15)
+    """Build a PDF grid of exercise cards (photo, name, note, reps), at
+    least 4 per page (2 columns x 2 rows), with a repeating header on every
+    page leaving room for a logo. Returns the PDF as bytes."""
+    pdf = _PlanPDF(format="A4")
+    pdf.header_title = title
+    pdf.set_margins(12, 12, 12)
+    pdf.set_auto_page_break(auto=False, margin=12)  # grid rows are fixed-height; we paginate ourselves
     pdf.add_page()
 
-    pdf.set_font("Helvetica", "B", 20)
-    pdf.cell(0, 11, _pdf_text(title), new_x="LMARGIN", new_y="NEXT")
-    pdf.set_font("Helvetica", "", 10)
-    pdf.set_text_color(130, 130, 130)
-    pdf.cell(0, 6, date.today().strftime("%d %b %Y"), new_x="LMARGIN", new_y="NEXT")
-    pdf.ln(4)
-
+    cols, rows_per_page = 2, 2
+    col_gap, row_gap = 8, 8
     page_w = pdf.w - pdf.l_margin - pdf.r_margin
-    MAX_IMG_H = 110  # large enough to actually see exercise form/technique, not just a thumbnail
+    col_w = (page_w - col_gap * (cols - 1)) / cols
+
+    grid_top = pdf.get_y()
+    grid_bottom = pdf.h - pdf.b_margin
+    row_h = (grid_bottom - grid_top - row_gap * (rows_per_page - 1)) / rows_per_page
+    img_max_h = row_h - 34  # leaves room below the image for title, note and reps
 
     for n, e in enumerate(entries, 1):
+        slot = n - 1
+        per_page = cols * rows_per_page
+        if slot > 0 and slot % per_page == 0:
+            pdf.add_page()
+        pos = slot % per_page
+        col, row = pos % cols, pos // cols
+
+        x = pdf.l_margin + col * (col_w + col_gap)
+        y = grid_top + row * (row_h + row_gap)
+
         img_w = img_h = 0
         if e["image"]:
             try:
                 w_px, h_px = Image.open(BytesIO(e["image"])).size
-                scale = min(page_w / w_px, MAX_IMG_H / h_px)  # fit full page width, capped on height
+                scale = min(col_w / w_px, img_max_h / h_px)
                 img_w, img_h = w_px * scale, h_px * scale
             except Exception:
                 img_w = img_h = 0
 
-        # Estimate the block's height up front so we can page-break BEFORE
-        # drawing anything (fpdf doesn't auto-break a manually placed image).
-        note_lines = len(pdf.multi_cell(page_w, 5, _pdf_text(e["note"]), dry_run=True, output="LINES")) if e["note"] else 0
-        est_h = 9 + (img_h + 4 if img_h else 0) + (note_lines * 5 + 1 if note_lines else 0) + 8 + 4
-        if pdf.get_y() + est_h > pdf.h - pdf.b_margin:
-            pdf.add_page()
-
-        pdf.set_x(pdf.l_margin)
+        cy = y
+        pdf.set_xy(x, cy)
         pdf.set_text_color(30, 30, 30)
-        pdf.set_font("Helvetica", "B", 13)
-        pdf.multi_cell(page_w, 7, _pdf_text(f"{n}. {e['title']}"), new_x="LMARGIN", new_y="NEXT", align="L")
+        pdf.set_font("Helvetica", "B", 12)
+        pdf.cell(col_w, 7, _fit_single_line(pdf, f"{n}. {e['title']}", col_w), new_x="LEFT", new_y="TOP")
+        cy += 8
 
         if img_w:
-            x = pdf.l_margin + (page_w - img_w) / 2  # centered, since it may be narrower than the page
-            pdf.image(BytesIO(e["image"]), x=x, y=pdf.get_y(), w=img_w, h=img_h)
-            pdf.set_y(pdf.get_y() + img_h + 4)
+            img_x = x + (col_w - img_w) / 2  # centered within its cell
+            pdf.image(BytesIO(e["image"]), x=img_x, y=cy, w=img_w, h=img_h)
+        cy += img_max_h + 2
 
         if e["note"]:
-            pdf.set_x(pdf.l_margin)
             pdf.set_font("Helvetica", "I", 9)
             pdf.set_text_color(130, 130, 130)
-            pdf.multi_cell(page_w, 5, _pdf_text(e["note"]), new_x="LMARGIN", new_y="NEXT", align="L")
-        pdf.set_x(pdf.l_margin)
+            for line in _wrapped_lines(pdf, e["note"], col_w, max_lines=2):
+                pdf.set_xy(x, cy)
+                pdf.cell(col_w, 5, line, new_x="LEFT", new_y="TOP")
+                cy += 5
+            cy += 1
+
+        pdf.set_xy(x, cy)
         pdf.set_font("Helvetica", "B", 11)
         pdf.set_text_color(138, 109, 59)
-        pdf.cell(page_w, 7, _pdf_text(f"{e['reps']} reps"), new_x="LMARGIN", new_y="NEXT")
+        pdf.cell(col_w, 7, _fit_single_line(pdf, f"{e['reps']} reps", col_w), new_x="LEFT", new_y="TOP")
 
-        y_end = pdf.get_y() + 4
         pdf.set_draw_color(228, 217, 195)
-        pdf.line(pdf.l_margin, y_end, pdf.l_margin + page_w, y_end)
-        pdf.set_y(y_end + 4)
+        pdf.rect(x - 3, y - 3, col_w + 6, row_h + 2)
 
     return bytes(pdf.output())
 
