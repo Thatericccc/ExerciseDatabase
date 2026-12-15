@@ -102,7 +102,7 @@ SHEET_COLUMNS[SHEET_COLUMNS.index("tags"):SHEET_COLUMNS.index("tags")] = IMAGE_C
 
 # Shared PDF links: each one is a row in this worksheet (created automatically).
 PLANS_WORKSHEET = "Plans"
-PLAN_COLUMNS = ["plan_id", "created_utc", "expires_utc", "link", "count", "token", "summary"]
+PLAN_COLUMNS = ["plan_id", "created_utc", "expires_utc", "link", "count", "token", "summary", "notes"]
 LINK_VALIDITY = {"1 hour": 1, "24 hours": 24, "7 days": 168}
 
 # Public address of your deployed app, e.g. "https://your-app.streamlit.app".
@@ -256,6 +256,14 @@ def _pdf_text(text):
     return str(text).encode("latin-1", "replace").decode("latin-1")
 
 
+def truncate_words(text, limit=150):
+    """Cap free text at `limit` words. Returns (truncated_text, was_truncated)."""
+    words = text.split()
+    if len(words) <= limit:
+        return text.strip(), False
+    return " ".join(words[:limit]) + " …", True
+
+
 def _fit_single_line(pdf, text, max_w):
     """Clip text with '...' so a single-line cell never overflows into the
     next grid column (fpdf2's plain cell() doesn't wrap or clip on its own)."""
@@ -302,31 +310,54 @@ class _PlanPDF(FPDF):
         self.set_y(self.HEADER_H + 6)
 
 
-def build_plan_pdf(entries, title="Exercise plan"):
+def build_plan_pdf(entries, title="Exercise plan", notes=""):
     """Build a PDF grid of exercise cards (photo, name, note, reps), at
     least 4 per page (2 columns x 2 rows), with a repeating header on every
-    page leaving room for a logo. Returns the PDF as bytes."""
+    page leaving room for a logo. An optional free-text `notes` block (e.g.
+    session notes, capped at 150 words) is repeated under the header on
+    every page. Returns the PDF as bytes."""
     pdf = _PlanPDF(format="A4")
     pdf.header_title = title
     pdf.set_margins(12, 12, 12)
     pdf.set_auto_page_break(auto=False, margin=12)  # grid rows are fixed-height; we paginate ourselves
-    pdf.add_page()
+    page_w = pdf.w - pdf.l_margin - pdf.r_margin
+
+    pdf.add_page()  # creates page 1 and runs header() — a page must exist before anything below
+
+    notes = truncate_words(notes or "", 150)[0]
+    pdf.set_font("Helvetica", "I", 9)  # multi_cell needs a font set before it can measure wrapping
+    notes_lines = pdf.multi_cell(page_w, 5, _pdf_text(notes), dry_run=True, output="LINES") if notes.strip() else []
+
+    def draw_notes_block():
+        if not notes_lines:
+            return
+        pdf.set_font("Helvetica", "I", 9)
+        pdf.set_text_color(90, 90, 90)
+        for line in notes_lines:
+            pdf.set_x(pdf.l_margin)
+            pdf.cell(page_w, 5, line, new_x="LMARGIN", new_y="NEXT")
+        pdf.ln(1)
+        pdf.set_draw_color(228, 217, 195)
+        pdf.line(pdf.l_margin, pdf.get_y(), pdf.w - pdf.r_margin, pdf.get_y())
+        pdf.set_y(pdf.get_y() + 5)
+
+    draw_notes_block()  # page 1 was already added above; draw its notes block now
+    grid_top = pdf.get_y()
 
     cols, rows_per_page = 2, 2
     col_gap, row_gap = 8, 8
-    page_w = pdf.w - pdf.l_margin - pdf.r_margin
     col_w = (page_w - col_gap * (cols - 1)) / cols
 
-    grid_top = pdf.get_y()
     grid_bottom = pdf.h - pdf.b_margin
     row_h = (grid_bottom - grid_top - row_gap * (rows_per_page - 1)) / rows_per_page
-    img_max_h = row_h - 34  # leaves room below the image for title, note and reps
+    img_max_h = max(30, row_h - 34)  # leaves room below the image for title, note and reps
 
     for n, e in enumerate(entries, 1):
         slot = n - 1
         per_page = cols * rows_per_page
         if slot > 0 and slot % per_page == 0:
-            pdf.add_page()
+            pdf.add_page()  # runs header() automatically for this new page
+            draw_notes_block()
         pos = slot % per_page
         col, row = pos % cols, pos // cols
 
@@ -409,7 +440,7 @@ def _utc_now():
     return datetime.now(timezone.utc)
 
 
-def create_plan_record(ws, base_url, token, summary, hours):
+def create_plan_record(ws, base_url, token, summary, hours, notes=""):
     """Log a new temporary PDF link as a row in the Plans worksheet."""
     plan_id = secrets.token_urlsafe(9)
     created = _utc_now()
@@ -417,7 +448,7 @@ def create_plan_record(ws, base_url, token, summary, hours):
     link = f"{base_url}/?pdf={plan_id}"
     ws.append_row([
         plan_id, created.isoformat(timespec="seconds"), expires.isoformat(timespec="seconds"),
-        link, len(token.split("-")), token, summary,
+        link, len(token.split("-")), token, summary, notes,
     ])
     return {"plan_id": plan_id, "link": link, "expires": expires}
 
@@ -442,7 +473,9 @@ def purge_expired_plans(ws):
     rows = ws.get_all_values()
     expired = [
         i for i, row in enumerate(rows[1:], start=2)
-        if row and row[0] and plan_is_expired(dict(zip(PLAN_COLUMNS, list(row) + [""] * 7)))
+        if row and row[0] and plan_is_expired(
+            dict(zip(PLAN_COLUMNS, list(row) + [""] * (len(PLAN_COLUMNS) - len(row))))
+        )
     ]
     runs = []  # group neighbouring rows so each block is one API call
     for i in expired:
@@ -486,7 +519,7 @@ def render_pdf_page(df, plan_id):
         return
 
     st.download_button(
-        "📄 Download PDF", data=build_plan_pdf(entries),
+        "📄 Download PDF", data=build_plan_pdf(entries, notes=plan.get("notes", "")),
         file_name="exercise-plan.pdf", mime="application/pdf",
         type="primary", use_container_width=True,
     )
@@ -495,6 +528,9 @@ def render_pdf_page(df, plan_id):
         st.caption(f"Link valid until {valid_until}")
     except Exception:
         pass
+
+    if plan.get("notes", "").strip():
+        st.info(plan["notes"])
 
     for e in entries:
         with st.container(border=True):
@@ -1016,9 +1052,23 @@ with selected_col:
                 st.session_state.selections[sel_key]["reps"] = new_reps
                 st.markdown("<hr style='margin:6px 0;'>", unsafe_allow_html=True)
 
+            st.markdown("**Session notes** (optional)")
+            notes_input = st.text_area(
+                "Session notes", key="session_notes", height=100, label_visibility="collapsed",
+                placeholder="e.g. general instructions, precautions, next review date\u2026 (max 150 words)",
+            )
+            notes_text, was_truncated = truncate_words(notes_input, 150)
+            word_count = len(notes_input.split())
+            if was_truncated:
+                st.warning(f"{word_count} words — only the first 150 will be used in the copy list and PDF.")
+            else:
+                st.caption(f"{word_count}/150 words")
+
             list_text = "\n".join(
                 f"{sel['name']} — {sel['reps']} reps" for sel in st.session_state.selections.values()
             )
+            if notes_text.strip():
+                list_text += f"\n\nNotes:\n{notes_text}"
             st.markdown("**Copy list**")
             st.code(list_text, language=None)
 
@@ -1049,7 +1099,7 @@ with selected_col:
                         )[:900]
                         st.session_state.last_plan = create_plan_record(
                             plans_ws, base_url, build_plan_token(st.session_state.selections),
-                            summary, LINK_VALIDITY[validity_label],
+                            summary, LINK_VALIDITY[validity_label], notes=notes_text,
                         )
                     except Exception as err:
                         st.error(f"Couldn't save the plan to Google Sheets: {err}")
