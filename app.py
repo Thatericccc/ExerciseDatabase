@@ -67,6 +67,7 @@ Run locally:
 """
 
 import base64
+import json
 import secrets
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -102,7 +103,7 @@ SHEET_COLUMNS[SHEET_COLUMNS.index("tags"):SHEET_COLUMNS.index("tags")] = IMAGE_C
 
 # Shared PDF links: each one is a row in this worksheet (created automatically).
 PLANS_WORKSHEET = "Plans"
-PLAN_COLUMNS = ["plan_id", "created_utc", "expires_utc", "link", "count", "token", "summary"]
+PLAN_COLUMNS = ["plan_id", "created_utc", "expires_utc", "link", "count", "token", "summary", "instructions"]
 LINK_VALIDITY = {"1 hour": 1, "24 hours": 24, "7 days": 168}
 
 # Public address of your deployed app, e.g. "https://your-app.streamlit.app".
@@ -191,16 +192,33 @@ def image_bytes(encoded):
         return None
 
 
+def _short_kind(key):
+    """The <first 8 chars of exercise id>.<kind> identifier used as both the
+    plan-token item prefix and the key into the instructions map, so the two
+    line up when a saved plan is reopened."""
+    ex_id, _, suffix = key.partition("::")
+    kind = {"": "m", "reg": "r", "prog": "p"}.get(suffix, "m")
+    return f"{ex_id[:8]}.{kind}"
+
+
 def build_plan_token(selections):
     """Compact, URL-safe description of the current selection.
     Each item is  <first 8 chars of exercise id>.<kind>.<reps>  where kind is
     m (main exercise), r (regression) or p (progression); items joined by '-'."""
-    parts = []
-    for key, sel in selections.items():
-        ex_id, _, suffix = key.partition("::")
-        kind = {"": "m", "reg": "r", "prog": "p"}.get(suffix, "m")
-        parts.append(f"{ex_id[:8]}.{kind}.{int(sel['reps'])}")
+    parts = [f"{_short_kind(key)}.{int(sel['reps'])}" for key, sel in selections.items()]
     return "-".join(parts)
+
+
+def build_instructions_map(selections):
+    """JSON string mapping each item's <short_id>.<kind> to its saved
+    instructions/cues text, for non-empty ones only. Stored alongside the
+    plan token (not inside it) so the token stays short for the QR code."""
+    out = {
+        _short_kind(key): sel["instructions"]
+        for key, sel in selections.items()
+        if sel.get("instructions", "").strip()
+    }
+    return json.dumps(out) if out else ""
 
 
 def parse_plan_token(token):
@@ -225,9 +243,10 @@ def make_qr_png(payload):
     return buf.getvalue()
 
 
-def resolve_plan(df, items):
-    """Turn parsed plan items into display-ready entries (title, note, reps,
-    photo bytes). Returns (entries, number_of_missing_exercises)."""
+def resolve_plan(df, items, instructions_map=None):
+    """Turn parsed plan items into display-ready entries (title, note,
+    instructions/cues, reps, photo bytes). Returns (entries, number_of_missing_exercises)."""
+    instructions_map = instructions_map or {}
     entries, missing = [], 0
     for short, kind, reps in items:
         match = df[df["id"].astype(str).str.startswith(short)]
@@ -241,7 +260,8 @@ def resolve_plan(df, items):
             title, note, pic = row["regression"], f"Easier option for {row['name']}", None
         else:
             title, note, pic = row["progression"], f"Harder option for {row['name']}", None
-        entries.append({"title": title, "note": note, "reps": reps, "image": pic})
+        instructions = instructions_map.get(f"{short}.{kind}", "")
+        entries.append({"title": title, "note": note, "instructions": instructions, "reps": reps, "image": pic})
     return entries, missing
 
 
@@ -328,7 +348,7 @@ def build_plan_pdf(entries, title="Exercise plan"):
     grid_top = pdf.get_y()
     grid_bottom = pdf.h - pdf.b_margin
     row_h = (grid_bottom - grid_top - row_gap * (rows_per_page - 1)) / rows_per_page
-    img_max_h = max(30, row_h - 34)  # leaves room below the image for title, note and reps
+    img_max_h = max(30, row_h - 46)  # leaves room below the image for title, note, instructions/cues and reps
 
     for n, e in enumerate(entries, 1):
         slot = n - 1
@@ -366,6 +386,15 @@ def build_plan_pdf(entries, title="Exercise plan"):
             pdf.set_font("Helvetica", "I", 9)
             pdf.set_text_color(130, 130, 130)
             for line in _wrapped_lines(pdf, e["note"], col_w, max_lines=2):
+                pdf.set_xy(x, cy)
+                pdf.cell(col_w, 5, line, new_x="LEFT", new_y="TOP")
+                cy += 5
+            cy += 1
+
+        if e.get("instructions"):
+            pdf.set_font("Helvetica", "I", 9)
+            pdf.set_text_color(70, 70, 70)
+            for line in _wrapped_lines(pdf, e["instructions"], col_w, max_lines=2):
                 pdf.set_xy(x, cy)
                 pdf.cell(col_w, 5, line, new_x="LEFT", new_y="TOP")
                 cy += 5
@@ -417,7 +446,7 @@ def _utc_now():
     return datetime.now(timezone.utc)
 
 
-def create_plan_record(ws, base_url, token, summary, hours):
+def create_plan_record(ws, base_url, token, summary, hours, instructions=""):
     """Log a new temporary PDF link as a row in the Plans worksheet."""
     plan_id = secrets.token_urlsafe(9)
     created = _utc_now()
@@ -425,7 +454,7 @@ def create_plan_record(ws, base_url, token, summary, hours):
     link = f"{base_url}/?pdf={plan_id}"
     ws.append_row([
         plan_id, created.isoformat(timespec="seconds"), expires.isoformat(timespec="seconds"),
-        link, len(token.split("-")), token, summary,
+        link, len(token.split("-")), token, summary, instructions,
     ])
     return {"plan_id": plan_id, "link": link, "expires": expires}
 
@@ -485,7 +514,11 @@ def render_pdf_page(df, plan_id):
         st.error("This plan couldn't be read. Ask for a fresh QR code.")
         return
 
-    entries, missing = resolve_plan(df, items)
+    try:
+        instructions_map = json.loads(plan.get("instructions") or "{}")
+    except Exception:
+        instructions_map = {}
+    entries, missing = resolve_plan(df, items, instructions_map)
     if missing:
         st.warning(
             f"{missing} exercise{'s' if missing != 1 else ''} in this plan "
@@ -517,6 +550,8 @@ def render_pdf_page(df, plan_id):
                 st.markdown(f"### {e['title']}")
                 if e["note"]:
                     st.caption(e["note"])
+                if e["instructions"]:
+                    st.markdown(f"*{e['instructions']}*")
                 st.markdown(f"**{e['reps']} reps**")
 
 
@@ -781,18 +816,18 @@ def edit_dialog(df, ex_id, name, category, pattern, regression, progression, equ
         st.rerun()
 
 
-@st.dialog("Add remarks")
-def remarks_dialog(sel_key, display_name, chk_key):
+@st.dialog("Add instructions/cues")
+def instructions_dialog(sel_key, display_name, chk_key):
     """Shown when an exercise/regression/progression is first ticked.
-    Save adds it to the Selected panel (with the remarks attached); Close
-    leaves it unselected and unticks the checkbox."""
+    Save adds it to the Selected panel (with the instructions/cues
+    attached); Close leaves it unselected and unticks the checkbox."""
     st.markdown(f"**{display_name}**")
-    remarks_in = st.text_area(
-        "Remarks (optional, max 150 words)", key=f"remarks_input_{sel_key}", height=100,
+    instructions_in = st.text_area(
+        "Instructions/cues (optional, max 150 words)", key=f"instructions_input_{sel_key}", height=100,
         placeholder="e.g. coaching cue, modification, precaution…",
     )
-    remarks_text, truncated = truncate_words(remarks_in, 150)
-    word_count = len(remarks_in.split())
+    instructions_text, truncated = truncate_words(instructions_in, 150)
+    word_count = len(instructions_in.split())
     if truncated:
         st.warning(f"{word_count} words — only the first 150 will be saved.")
     else:
@@ -800,7 +835,7 @@ def remarks_dialog(sel_key, display_name, chk_key):
 
     col1, col2 = st.columns(2)
     if col1.button("Save", use_container_width=True):
-        st.session_state.selections[sel_key] = {"name": display_name, "reps": 10, "remarks": remarks_text}
+        st.session_state.selections[sel_key] = {"name": display_name, "reps": 10, "instructions": instructions_text}
         st.rerun()
     if col2.button("Close", use_container_width=True):
         st.session_state[chk_key] = False  # leave it unticked since it wasn't saved
@@ -996,12 +1031,12 @@ with browse_col:
                                 )
 
                                 if reg_checked and reg_key not in st.session_state.selections:
-                                    remarks_dialog(reg_key, regression, reg_chk_key)
+                                    instructions_dialog(reg_key, regression, reg_chk_key)
                                 elif not reg_checked and reg_key in st.session_state.selections:
                                     st.session_state.selections.pop(reg_key, None)
 
                                 if prog_checked and prog_key not in st.session_state.selections:
-                                    remarks_dialog(prog_key, progression, prog_chk_key)
+                                    instructions_dialog(prog_key, progression, prog_chk_key)
                                 elif not prog_checked and prog_key in st.session_state.selections:
                                     st.session_state.selections.pop(prog_key, None)
 
@@ -1019,7 +1054,7 @@ with browse_col:
                                     st.rerun()
 
                                 if checked and ex_id not in st.session_state.selections:
-                                    remarks_dialog(ex_id, name, chk_key)
+                                    instructions_dialog(ex_id, name, chk_key)
                                 elif not checked and ex_id in st.session_state.selections:
                                     st.session_state.selections.pop(ex_id, None)
 
@@ -1050,13 +1085,13 @@ with selected_col:
                     key=f"repnum_{sel_key}", label_visibility="collapsed",
                 )
                 st.session_state.selections[sel_key]["reps"] = new_reps
-                if sel.get("remarks", "").strip():
-                    r1.markdown(f'<div class="card-sub" style="margin-top:-4px;">{sel["remarks"]}</div>', unsafe_allow_html=True)
+                if sel.get("instructions", "").strip():
+                    r1.markdown(f'<div class="card-sub" style="margin-top:-4px;">{sel["instructions"]}</div>', unsafe_allow_html=True)
                 st.markdown("<hr style='margin:6px 0;'>", unsafe_allow_html=True)
 
             list_text = "\n".join(
                 f"{sel['name']} — {sel['reps']} reps"
-                + (f" (Remarks: {sel['remarks']})" if sel.get("remarks", "").strip() else "")
+                + (f" (Instructions/cues: {sel['instructions']})" if sel.get("instructions", "").strip() else "")
                 for sel in st.session_state.selections.values()
             )
             st.markdown("**Copy list**")
@@ -1090,6 +1125,7 @@ with selected_col:
                         st.session_state.last_plan = create_plan_record(
                             plans_ws, base_url, build_plan_token(st.session_state.selections),
                             summary, LINK_VALIDITY[validity_label],
+                            instructions=build_instructions_map(st.session_state.selections),
                         )
                     except Exception as err:
                         st.error(f"Couldn't save the plan to Google Sheets: {err}")
